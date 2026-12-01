@@ -185,7 +185,7 @@ jobs:
                   return new Notification.Builder(this, CHANNEL_ID)
                       .setContentTitle("CS2 S22 Wi-Fi Optimizer")
                       .setContentText(text)
-                      .setSmallIcon(android.R.drawable.stat_sys_tether_usb)
+                      .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                       .setContentIntent(pi)
                       .setOnlyAlertOnce(true)
                       .setOngoing(true)
