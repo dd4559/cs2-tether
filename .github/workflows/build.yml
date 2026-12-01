@@ -1,4 +1,4 @@
-name: Build CS2 4G Tether APK
+name: Build CS2 WiFi Tether S22 APK
 
 on:
   workflow_dispatch:
@@ -23,12 +23,16 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.opti.cs2tether">
 
-              <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="29" />
+              <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
 
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
               <application
@@ -38,7 +42,8 @@ jobs:
 
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:screenOrientation="portrait">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -47,7 +52,12 @@ jobs:
 
                   <service
                       android:name=".TetherService"
-                      android:exported="false" />
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Maintien Wi-Fi basse latence pour partage USB CS2" />
+                  </service>
               </application>
           </manifest>
           EOF
@@ -55,7 +65,7 @@ jobs:
           cat << 'EOF' > res/values/strings.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">CS2 4G Tether</string>
+              <string name="app_name">CS2 WiFi Tether S22</string>
           </resources>
           EOF
 
@@ -64,24 +74,27 @@ jobs:
 
           import android.app.*;
           import android.content.*;
+          import android.content.pm.ServiceInfo;
+          import android.net.wifi.WifiManager;
           import android.os.*;
           import java.net.*;
 
           public class TetherService extends Service {
-              public static final String CHANNEL_ID = "cs2_tether_channel";
+              public static final String CHANNEL_ID = "cs2_wifi_tether_channel";
               public static volatile long lastPingMs = -1;
               public static volatile long jitterMs = 0;
               public static volatile int packetLossPct = 0;
               public static volatile boolean isServiceRunning = false;
 
               private PowerManager.WakeLock wakeLock;
+              private WifiManager.WifiLock wifiLock;
               private volatile boolean running = false;
 
               @Override
               public void onCreate() {
                   super.onCreate();
                   NotificationChannel channel = new NotificationChannel(
-                      CHANNEL_ID, "Optimisation 4G USB", NotificationManager.IMPORTANCE_LOW
+                      CHANNEL_ID, "Optimisation Wi-Fi USB CS2", NotificationManager.IMPORTANCE_LOW
                   );
                   NotificationManager nm = getSystemService(NotificationManager.class);
                   if (nm != null) nm.createNotificationChannel(channel);
@@ -95,11 +108,24 @@ jobs:
 
                   PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                   if (pm != null) {
-                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CS2Tether::ModemKeepAwake");
-                      wakeLock.acquire(6 * 60 * 60 * 1000L);
+                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CS2Tether::CpuKeepAwake");
+                      wakeLock.setReferenceCounted(false);
+                      wakeLock.acquire();
                   }
 
-                  startForeground(1, buildNotification("Mode Gaming USB actif..."));
+                  WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                  if (wm != null) {
+                      wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "CS2Tether::WifiLowLatency");
+                      wifiLock.setReferenceCounted(false);
+                      wifiLock.acquire();
+                  }
+
+                  Notification initNotif = buildNotification("Boost Wi-Fi Low-Latency actif...");
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, initNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                  } else {
+                      startForeground(1, initNotif);
+                  }
 
                   new Thread(new Runnable() {
                       @Override
@@ -139,6 +165,7 @@ jobs:
               private long measureTcpPing(String host, int port, int timeoutMs) {
                   Socket socket = new Socket();
                   try {
+                      socket.setTcpNoDelay(true);
                       long start = System.nanoTime();
                       socket.connect(new InetSocketAddress(host, port), timeoutMs);
                       long end = System.nanoTime();
@@ -152,12 +179,15 @@ jobs:
 
               private Notification buildNotification(String text) {
                   Intent i = new Intent(this, MainActivity.class);
-                  PendingIntent pi = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE);
+                  PendingIntent pi = PendingIntent.getActivity(
+                      this, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                  );
                   return new Notification.Builder(this, CHANNEL_ID)
-                      .setContentTitle("CS2 4G Optimizer Actif")
+                      .setContentTitle("CS2 S22 Wi-Fi Optimizer")
                       .setContentText(text)
-                      .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                      .setSmallIcon(android.R.drawable.stat_sys_tether_usb)
                       .setContentIntent(pi)
+                      .setOnlyAlertOnce(true)
                       .setOngoing(true)
                       .build();
               }
@@ -166,7 +196,12 @@ jobs:
               public void onDestroy() {
                   running = false;
                   isServiceRunning = false;
-                  if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+                  try {
+                      if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+                  } catch (Exception ignored) {}
+                  try {
+                      if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+                  } catch (Exception ignored) {}
                   super.onDestroy();
               }
 
@@ -180,21 +215,24 @@ jobs:
 
           import android.app.Activity;
           import android.content.*;
+          import android.content.pm.PackageManager;
           import android.graphics.Color;
           import android.net.Uri;
+          import android.net.wifi.WifiInfo;
+          import android.net.wifi.WifiManager;
           import android.os.*;
           import android.provider.Settings;
-          import android.telephony.CellSignalStrengthLte;
-          import android.telephony.SignalStrength;
-          import android.telephony.TelephonyManager;
           import android.view.Gravity;
           import android.view.View;
+          import android.view.WindowManager;
           import android.widget.*;
-          import java.util.List;
+          import java.net.NetworkInterface;
+          import java.util.Collections;
 
           public class MainActivity extends Activity {
-              private TextView tvStatus, tvSignal, tvPing;
+              private TextView tvStatus, tvWifi, tvUsb, tvPing;
               private Button btnToggle;
+              private FrameLayout blackOverlay;
               private final Handler handler = new Handler(Looper.getMainLooper());
 
               private final Runnable updater = new Runnable() {
@@ -209,49 +247,72 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.BLACK);
+
+                  ScrollView scroll = new ScrollView(this);
+                  int topPad = (getResources().getDisplayMetrics().heightPixels * 28) / 100;
+
                   LinearLayout layout = new LinearLayout(this);
                   layout.setOrientation(LinearLayout.VERTICAL);
                   layout.setGravity(Gravity.CENTER_HORIZONTAL);
-                  layout.setPadding(48, 80, 48, 48);
-                  layout.setBackgroundColor(Color.parseColor("#111111"));
+                  layout.setPadding(44, topPad, 44, 48);
 
                   TextView title = new TextView(this);
-                  title.setText("CS2 / CS:GO 4G OPTIMIZER");
-                  title.setTextSize(22f);
+                  title.setText("CS2 S22 WI-FI -> USB");
+                  title.setTextSize(21f);
                   title.setTextColor(Color.WHITE);
                   title.setGravity(Gravity.CENTER);
-                  title.setPadding(0, 0, 0, 40);
+                  title.setPadding(0, 0, 0, 24);
 
                   tvStatus = new TextView(this);
                   tvStatus.setTextSize(16f);
-                  tvStatus.setPadding(0, 0, 0, 20);
+                  tvStatus.setGravity(Gravity.CENTER);
+                  tvStatus.setPadding(0, 0, 0, 12);
 
-                  tvSignal = new TextView(this);
-                  tvSignal.setTextSize(18f);
-                  tvSignal.setPadding(0, 0, 0, 20);
+                  tvWifi = new TextView(this);
+                  tvWifi.setTextSize(15f);
+                  tvWifi.setGravity(Gravity.CENTER);
+                  tvWifi.setPadding(0, 0, 0, 10);
+
+                  tvUsb = new TextView(this);
+                  tvUsb.setTextSize(15f);
+                  tvUsb.setGravity(Gravity.CENTER);
+                  tvUsb.setPadding(0, 0, 0, 12);
 
                   tvPing = new TextView(this);
-                  tvPing.setTextSize(17f);
+                  tvPing.setTextSize(16f);
                   tvPing.setTextColor(Color.CYAN);
-                  tvPing.setPadding(0, 0, 0, 40);
+                  tvPing.setGravity(Gravity.CENTER);
+                  tvPing.setPadding(0, 0, 0, 28);
 
                   LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                   );
-                  btnParams.setMargins(0, 14, 0, 14);
+                  btnParams.setMargins(0, 10, 0, 10);
 
                   btnToggle = new Button(this);
                   btnToggle.setLayoutParams(btnParams);
                   btnToggle.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
-                          Intent intent = new Intent(MainActivity.this, TetherService.class);
-                          if (TetherService.isServiceRunning) {
-                              stopService(intent);
-                          } else {
-                              startForegroundService(intent);
+                          if (!TetherService.isServiceRunning && Build.VERSION.SDK_INT >= 33) {
+                              if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                                  requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 101);
+                                  return;
+                              }
                           }
-                          updateUI();
+                          toggleBoostService();
+                      }
+                  });
+
+                  Button btnBlackMode = new Button(this);
+                  btnBlackMode.setLayoutParams(btnParams);
+                  btnBlackMode.setText("Mode Ecran Noir OLED (Anti-bridage)");
+                  btnBlackMode.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          enableBlackMode(true);
                       }
                   });
 
@@ -273,7 +334,7 @@ jobs:
 
                   Button btnBattery = new Button(this);
                   btnBattery.setLayoutParams(btnParams);
-                  btnBattery.setText("Autoriser Arrière-plan EMUI (Important)");
+                  btnBattery.setText("Batterie Non Restreinte (One UI 8)");
                   btnBattery.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
@@ -282,29 +343,103 @@ jobs:
                               Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                               intent.setData(Uri.parse("package:" + getPackageName()));
                               startActivity(intent);
+                          } else {
+                              Toast.makeText(MainActivity.this, "Deja en batterie non restreinte", Toast.LENGTH_SHORT).show();
                           }
                       }
                   });
 
-                  Button btnNetwork = new Button(this);
-                  btnNetwork.setLayoutParams(btnParams);
-                  btnNetwork.setText("Paramètres Réseau Mobile (4G)");
-                  btnNetwork.setOnClickListener(new View.OnClickListener() {
+                  Button btnWifiSettings = new Button(this);
+                  btnWifiSettings.setLayoutParams(btnParams);
+                  btnWifiSettings.setText("Parametres Wi-Fi (5 GHz)");
+                  btnWifiSettings.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
-                          startActivity(new Intent(Settings.ACTION_DATA_ROAMING_SETTINGS));
+                          startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
                       }
                   });
 
                   layout.addView(title);
                   layout.addView(tvStatus);
-                  layout.addView(tvSignal);
+                  layout.addView(tvWifi);
+                  layout.addView(tvUsb);
                   layout.addView(tvPing);
                   layout.addView(btnToggle);
+                  layout.addView(btnBlackMode);
                   layout.addView(btnTether);
                   layout.addView(btnBattery);
-                  layout.addView(btnNetwork);
-                  setContentView(layout);
+                  layout.addView(btnWifiSettings);
+
+                  scroll.addView(layout);
+                  root.addView(scroll);
+
+                  blackOverlay = new FrameLayout(this);
+                  blackOverlay.setBackgroundColor(Color.BLACK);
+                  blackOverlay.setVisibility(View.GONE);
+                  blackOverlay.setClickable(true);
+                  blackOverlay.setFocusable(true);
+
+                  TextView hint = new TextView(this);
+                  hint.setText("Boost Wi-Fi actif - Appui long pour quitter");
+                  hint.setTextColor(Color.parseColor("#2A2A2A"));
+                  hint.setTextSize(13f);
+                  FrameLayout.LayoutParams hintParams = new FrameLayout.LayoutParams(
+                      FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  hintParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                  hintParams.bottomMargin = 90;
+                  blackOverlay.addView(hint, hintParams);
+
+                  blackOverlay.setOnLongClickListener(new View.OnLongClickListener() {
+                      @Override
+                      public boolean onLongClick(View v) {
+                          enableBlackMode(false);
+                          return true;
+                      }
+                  });
+
+                  root.addView(blackOverlay, new FrameLayout.LayoutParams(
+                      FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+                  ));
+
+                  setContentView(root);
+              }
+
+              private void toggleBoostService() {
+                  Intent intent = new Intent(MainActivity.this, TetherService.class);
+                  if (TetherService.isServiceRunning) {
+                      stopService(intent);
+                      getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  } else {
+                      startForegroundService(intent);
+                      getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  }
+                  handler.postDelayed(new Runnable() {
+                      @Override
+                      public void run() { updateUI(); }
+                  }, 250);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == 101) {
+                      toggleBoostService();
+                  }
+              }
+
+              private void enableBlackMode(boolean enable) {
+                  WindowManager.LayoutParams params = getWindow().getAttributes();
+                  if (enable) {
+                      blackOverlay.setVisibility(View.VISIBLE);
+                      getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                      params.screenBrightness = 0.01f;
+                      getWindow().setAttributes(params);
+                  } else {
+                      blackOverlay.setVisibility(View.GONE);
+                      params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                      getWindow().setAttributes(params);
+                  }
               }
 
               @Override
@@ -319,55 +454,58 @@ jobs:
                   handler.removeCallbacks(updater);
               }
 
+              @SuppressWarnings("deprecation")
               private void updateUI() {
                   boolean active = TetherService.isServiceRunning;
-                  tvStatus.setText(active ? "STATUT : MODE GAMING ACTIF" : "STATUT : ARRÊTÉ");
+                  tvStatus.setText(active ? "STATUT : BOOST WI-FI ACTIF" : "STATUT : ARRETE");
                   tvStatus.setTextColor(active ? Color.GREEN : Color.GRAY);
-                  btnToggle.setText(active ? "ARRÊTER LE BOOST" : "ACTIVER LE BOOST 4G + WAKELOCK");
+                  btnToggle.setText(active ? "ARRETER LE BOOST" : "ACTIVER LE BOOST WI-FI + LOW LATENCY");
 
-                  Integer dbm = getLteDbm();
-                  if (dbm != null) {
-                      if (dbm >= -85) {
-                          tvSignal.setText("Signal 4G : " + dbm + " dBm (EXCELLENT)");
-                          tvSignal.setTextColor(Color.GREEN);
-                      } else if (dbm >= -98) {
-                          tvSignal.setText("Signal 4G : " + dbm + " dBm (MOYEN)");
-                          tvSignal.setTextColor(Color.YELLOW);
+                  WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                  if (wm != null && wm.isWifiEnabled()) {
+                      WifiInfo info = wm.getConnectionInfo();
+                      int freq = info.getFrequency();
+                      int rssi = info.getRssi();
+                      int speed = info.getLinkSpeed();
+                      String band = (freq >= 5900) ? "6 GHz" : (freq >= 4900) ? "5 GHz" : (freq >= 2400) ? "2.4 GHz (Lent)" : "--";
+
+                      tvWifi.setText("Wi-Fi " + band + " | " + speed + " Mbps | " + rssi + " dBm");
+                      if (rssi >= -62 && freq >= 4900) {
+                          tvWifi.setTextColor(Color.GREEN);
+                      } else if (rssi >= -74) {
+                          tvWifi.setTextColor(Color.YELLOW);
                       } else {
-                          tvSignal.setText("Signal 4G : " + dbm + " dBm (FAIBLE - Déplace le tel)");
-                          tvSignal.setTextColor(Color.RED);
+                          tvWifi.setTextColor(Color.RED);
                       }
                   } else {
-                      tvSignal.setText("Signal 4G : Non détecté / H+");
-                      tvSignal.setTextColor(Color.RED);
+                      tvWifi.setText("Wi-Fi : Non connecte");
+                      tvWifi.setTextColor(Color.RED);
                   }
+
+                  boolean usbActive = isUsbTetherActive();
+                  tvUsb.setText(usbActive ? "Cable USB : PARTAGE ACTIF" : "Cable USB : Partage inactif");
+                  tvUsb.setTextColor(usbActive ? Color.GREEN : Color.parseColor("#FFA726"));
 
                   if (active) {
                       long p = TetherService.lastPingMs;
                       tvPing.setText(p >= 0
                           ? "Ping: " + p + "ms | Jitter: " + TetherService.jitterMs + "ms | Perte: " + TetherService.packetLossPct + "%"
-                          : "Ping: En attente...");
+                          : "Ping: Timeout / Perte: " + TetherService.packetLossPct + "%");
                   } else {
-                      tvPing.setText("Active le boost pour mesurer le ping");
+                      tvPing.setText("Active le boost pour mesurer le ping/jitter");
                   }
               }
 
-              private Integer getLteDbm() {
+              private boolean isUsbTetherActive() {
                   try {
-                      if (Build.VERSION.SDK_INT >= 29) {
-                          TelephonyManager tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
-                          if (tm != null) {
-                              SignalStrength ss = tm.getSignalStrength();
-                              if (ss != null) {
-                                  List<CellSignalStrengthLte> list = ss.getCellSignalStrengths(CellSignalStrengthLte.class);
-                                  if (list != null && !list.isEmpty()) {
-                                      return list.get(0).getDbm();
-                                  }
-                              }
+                      for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                          String name = nif.getName().toLowerCase();
+                          if ((name.contains("rndis") || name.contains("usb") || name.contains("ncm")) && nif.isUp()) {
+                              return true;
                           }
                       }
                   } catch (Exception ignored) {}
-                  return null;
+                  return false;
               }
           }
           EOF
@@ -379,15 +517,15 @@ jobs:
           "$BUILD_TOOLS/aapt2" compile --dir res -o build/res.zip
           "$BUILD_TOOLS/aapt2" link -I "$PLATFORM/android.jar" --manifest AndroidManifest.xml --java build/gen -o build/unaligned.apk build/res.zip
           javac -source 1.8 -target 1.8 -classpath "$PLATFORM/android.jar" -d build/obj build/gen/com/opti/cs2tether/R.java src/com/opti/cs2tether/*.java
-          "$BUILD_TOOLS/d8" --lib "$PLATFORM/android.jar" --min-api 26 --output build/dex $(find build/obj -name "*.class")
+          "$BUILD_TOOLS/d8" --lib "$PLATFORM/android.jar" --min-api 29 --output build/dex $(find build/obj -name "*.class")
           python3 -c "import zipfile; z=zipfile.ZipFile('build/unaligned.apk','a'); z.write('build/dex/classes.dex','classes.dex'); z.close()"
           "$BUILD_TOOLS/zipalign" -f -p 4 build/unaligned.apk build/aligned.apk
 
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out CS2_4G_Tether.apk build/aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out CS2_WiFi_Tether_S22.apk build/aligned.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: CS2_4G_Tether_APK
-          path: CS2_4G_Tether.apk
+          name: CS2_WiFi_Tether_S22_APK
+          path: CS2_WiFi_Tether_S22.apk
